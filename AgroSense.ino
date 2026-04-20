@@ -119,6 +119,8 @@ const char HTML_PAGE[] PROGMEM =
 ".refresh-btn{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:6px 12px;font-family:var(--mono);font-size:11px;color:rgba(245,240,232,.6);cursor:pointer;transition:all .2s;display:flex;align-items:center;gap:5px}"
 ".refresh-btn.spinning svg{animation:spin .8s linear infinite}"
 ".refresh-btn:disabled{opacity:.4;cursor:not-allowed}"
+".cooldown{font-size:10px;font-family:var(--mono);color:rgba(245,240,232,.45);padding:4px 8px;border:1px dashed rgba(255,255,255,.14);border-radius:8px}"
+".cooldown.ready{color:var(--sprout);border-color:rgba(139,195,74,.4)}"
 ".last-update{font-size:10px;font-family:var(--mono);color:rgba(245,240,232,.25)}"
 ".info-box{background:rgba(212,168,83,.08);border:1px solid rgba(212,168,83,.2);border-radius:9px;padding:11px 13px;font-size:11px;font-family:var(--mono);color:rgba(212,168,83,.8);line-height:1.6;margin-bottom:12px}"
 ".toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(80px);background:var(--leaf);color:#fff;padding:11px 22px;border-radius:100px;font-size:13px;font-weight:600;white-space:nowrap;transition:transform .35s cubic-bezier(.34,1.56,.64,1);z-index:999;box-shadow:0 8px 28px rgba(0,0,0,.3)}"
@@ -198,6 +200,7 @@ const char HTML_PAGE[] PROGMEM =
 "<svg width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.5'>"
 "<polyline points='23 4 23 10 17 10'/><path d='M20.49 15a9 9 0 1 1-2.12-9.36L23 10'/></svg>"
 "Add Log Data</button>"
+"<span class='cooldown ready' id='log-cd'>Ready now</span>"
 "</div>"
 "<div class='last-update' id='upd-time' style='margin-bottom:12px'>Not loaded yet — tap Add Log Data</div>"
 "<div class='readings-grid'>"
@@ -249,6 +252,34 @@ const char HTML_PAGE[] PROGMEM =
 
 "function tp(id){const i=document.getElementById(id);i.type=i.type==='password'?'text':'password';}"
 
+"let logCdTimer=null;"
+"let nextLogAt=0;"
+
+"function syncLogButton(){"
+"const b=document.getElementById('ref-btn');"
+"const c=document.getElementById('log-cd');"
+"const sec=Math.max(0,Math.ceil((nextLogAt-Date.now())/1000));"
+"if(sec>0){"
+"b.disabled=true;"
+"c.classList.remove('ready');"
+"c.textContent='Next log in '+sec+'s';"
+"}else{"
+"b.disabled=false;"
+"c.classList.add('ready');"
+"c.textContent='Ready now';"
+"}}"
+
+"function startLogCooldown(sec){"
+"nextLogAt=Date.now()+Math.max(0,sec)*1000;"
+"if(logCdTimer)clearInterval(logCdTimer);"
+"syncLogButton();"
+"if(sec>0){"
+"logCdTimer=setInterval(()=>{"
+"syncLogButton();"
+"if(Date.now()>=nextLogAt){clearInterval(logCdTimer);logCdTimer=null;}"
+"},250);"
+"}}"
+
 "async function get(u){try{const r=await fetch(u,{signal:AbortSignal.timeout(6000)});return await r.json();}catch{return null;}}"
 "async function post(u,d){try{const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(d).toString(),signal:AbortSignal.timeout(8000)});return await r.json();}catch{return null;}}"
 
@@ -261,7 +292,10 @@ const char HTML_PAGE[] PROGMEM =
 "document.getElementById('cur-rssi').textContent=d.rssi?d.rssi+' dBm':'-';"
 "const k=d.tskey||'';"
 "document.getElementById('cur-tskey').textContent=k?k.slice(0,4)+'............':'-';"
-"document.getElementById('last-up').textContent=d.last_upload||'Never';}"
+"document.getElementById('last-up').textContent=d.last_upload||'Never';"
+"const m=(d.last_upload||'').match(/(\\d+)s ago/);"
+"if(m){startLogCooldown(Math.max(0,15-parseInt(m[1],10)));}"
+"else{startLogCooldown(0);}}"
 
 "async function saveWifi(){"
 "const s=document.getElementById('new-ssid').value.trim();"
@@ -310,13 +344,16 @@ const char HTML_PAGE[] PROGMEM =
 "setR('r-t',d.temp,1);setR('r-m',d.moisture,1);"
 "setR('r-ph',d.ph,2);setR('r-ec',d.ec,0);"
 "setR('r-n',d.n,1);setR('r-p',d.p,1);setR('r-k',d.k,1);"
-"document.getElementById('upd-time').textContent='Logged to ThingSpeak at '+new Date().toLocaleTimeString();"
+"document.getElementById('upd-time').textContent='Logged to ThingSpeak at '+new Date().toLocaleTimeString()+' (Entry '+(d.entry||'-')+')';"
+"startLogCooldown(15);"
 "toast('Logged to ThingSpeak');"
 "loadSt();"
 "}else if(d&&d.error){"
 "['t','m','ph','ec','n','p','k'].forEach(f=>{"
 "const e=document.getElementById('r-'+f);e.classList.remove('loading');});"
 "document.getElementById('upd-time').textContent='Upload failed';"
+"const wait=(d.error||'').match(/Wait\\s+(\\d+)s/);"
+"if(wait)startLogCooldown(parseInt(wait[1],10));"
 "toast(d.error,true);"
 "}else{"
 "document.getElementById('upd-time').textContent='No response from device';"
@@ -688,11 +725,6 @@ void loop() {
         pollSensor();
     }
 
-    // Auto-upload to ThingSpeak every 16s when on home WiFi
-    // This runs independently of the manual log button
-    if (!apMode && sensorOK && (now - lastUploadMs >= UPLOAD_INTERVAL)) {
-        lastUploadMs = now;
-        int code = 0; String entry = "";
-        uploadTS(code, entry);
-    }
+    // Manual logging only: upload is triggered by "Add Log Data" button (/api/log-data).
+    // Keeping uploads user-driven avoids silent background pushes.
 }
